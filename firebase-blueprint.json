@@ -1,0 +1,170 @@
+{
+  "entities": {
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public player stats and rating for global leaderboards (no PII).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the player." },
+        "displayName": { "type": "string", "description": "Public player display name." },
+        "avatarId": { "type": "string", "description": "Selected or generated player avatar identifier." },
+        "matchesPlayed": { "type": "integer", "description": "Total completed online/local matches." },
+        "matchesWon": { "type": "integer", "description": "Total matches won." },
+        "totalMatchPoints": { "type": "integer", "description": "Cumulative match points earned." },
+        "highestBidWon": { "type": "integer", "description": "Highest successful bid (up to 32)." },
+        "rating": { "type": "integer", "description": "Global skill rating." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "avatarId",
+        "matchesPlayed",
+        "matchesWon",
+        "totalMatchPoints",
+        "highestBidWon",
+        "rating",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OnlineRoom": {
+      "title": "OnlineRoom",
+      "description": "Online matchmaking lobby and authoritative public game table state.",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string" },
+        "hostId": { "type": "string" },
+        "hostName": { "type": "string" },
+        "ruleSetName": { "type": "string", "enum": ["STANDARD_29", "EXPANDED_32"] },
+        "targetMatchPoints": { "type": "integer" },
+        "pairBonusEnabled": { "type": "boolean" },
+        "maxPlayers": { "type": "integer" },
+        "status": { "type": "string", "enum": ["WAITING", "PLAYING", "FINISHED"] },
+        "publicRoom": { "type": "boolean" },
+        "memberUids": { "type": "array" },
+        "seatUids": { "type": "array" },
+        "seatNames": { "type": "array" },
+        "seatAvatars": { "type": "array" },
+        "roundNumber": { "type": "integer" },
+        "dealerSeat": { "type": "integer" },
+        "phaseName": { "type": "string" },
+        "currentTurnSeat": { "type": "integer" },
+        "highestBid": { "type": "integer" },
+        "highestBidderSeat": { "type": "integer" },
+        "bidMultiplier": { "type": "integer" },
+        "trumpRevealed": { "type": "boolean" },
+        "revealedTrumpCode": { "type": "string" },
+        "tricksCompleted": { "type": "integer" },
+        "teamAPoints": { "type": "integer" },
+        "teamBPoints": { "type": "integer" },
+        "teamAMatchScore": { "type": "integer" },
+        "teamBMatchScore": { "type": "integer" },
+        "lastTrickWinnerSeat": { "type": "integer" },
+        "trickPendingResolution": { "type": "boolean" },
+        "winningTeam": { "type": "integer" },
+        "statusMessage": { "type": "string" },
+        "seatLabels": { "type": "array" },
+        "seatCardCounts": { "type": "array" },
+        "currentTrickEntries": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "roomCode",
+        "hostId",
+        "hostName",
+        "ruleSetName",
+        "targetMatchPoints",
+        "pairBonusEnabled",
+        "maxPlayers",
+        "status",
+        "publicRoom",
+        "memberUids",
+        "seatUids",
+        "seatNames",
+        "seatAvatars",
+        "roundNumber",
+        "dealerSeat",
+        "phaseName",
+        "currentTurnSeat",
+        "highestBid",
+        "highestBidderSeat",
+        "bidMultiplier",
+        "trumpRevealed",
+        "revealedTrumpCode",
+        "tricksCompleted",
+        "teamAPoints",
+        "teamBPoints",
+        "teamAMatchScore",
+        "teamBMatchScore",
+        "lastTrickWinnerSeat",
+        "trickPendingResolution",
+        "winningTeam",
+        "statusMessage",
+        "seatLabels",
+        "seatCardCounts",
+        "currentTrickEntries",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SeatHand": {
+      "title": "SeatHand",
+      "description": "Private card hand and declarer trump visibility scoped to one player in an online room.",
+      "type": "object",
+      "properties": {
+        "hostId": { "type": "string" },
+        "seatUid": { "type": "string" },
+        "cardIds": { "type": "array" },
+        "hiddenTrumpCode": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hostId", "seatUid", "cardIds", "hiddenTrumpCode", "updatedAt"]
+    },
+    "RoomAction": {
+      "title": "RoomAction",
+      "description": "Player action submitted to the room host for authoritative game state processing.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string" },
+        "hostId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "seatIndex": { "type": "integer" },
+        "actionType": { "type": "string" },
+        "intValue": { "type": "integer" },
+        "stringValue": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "senderUid",
+        "hostId",
+        "memberUids",
+        "seatIndex",
+        "actionType",
+        "intValue",
+        "stringValue",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Global player standings and ratings."
+    },
+    "/online_rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/OnlineRoom" },
+      "description": "Public matchmaking and live table state for online 4P-29 and 6P-32 rooms."
+    },
+    "/online_rooms/{roomId}/seat_hands/{seatUid}": {
+      "schema": { "$ref": "#/entities/SeatHand" },
+      "description": "Per-player private hand cards and secret trump suit."
+    },
+    "/online_rooms/{roomId}/actions/{actionId}": {
+      "schema": { "$ref": "#/entities/RoomAction" },
+      "description": "Signed player action events processed by the room host."
+    }
+  }
+}

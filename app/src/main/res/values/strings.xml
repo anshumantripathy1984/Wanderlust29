@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">Wanderlust29</string>
+    <string name="tagline_subtitle">Parlor Trick-Taking · 29 &amp; 32</string>
+    <string name="home_play_29">Play 4-Player 29</string>
+    <string name="home_play_32">Play 6-Player 32</string>
+    <string name="home_custom_match">Custom Match Setup</string>
+    <string name="home_local_multiplayer">Local Wi-Fi &amp; Bluetooth</string>
+    <string name="home_online_game_lobby">Online Game Lobby</string>
+    <string name="home_online_leaderboards">Online &amp; Leaderboards</string>
+    <string name="home_rules_guide">Rules &amp; Card Values</string>
+    <string name="cd_hero_banner">Wanderlust29 emerald card table banner</string>
+    <string name="cd_trophy_emblem">Wanderlust29 tournament trophy emblem</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_scoreboard">Open round scoreboard</string>
+    <string name="cd_leave_match">Leave current table</string>
+    <string name="cd_sound_on">Mute table sound effects</string>
+    <string name="cd_sound_off">Enable table sound effects</string>
+    <string name="action_reveal_trump">Reveal Trump</string>
+    <string name="action_bid">Place Bid</string>
+    <string name="action_pass">Pass</string>
+    <string name="action_double">Double (2x)</string>
+    <string name="action_redouble">Redouble (4x)</string>
+    <string name="action_start_match">Deal Cards</string>
+    <string name="action_next_round">Next Round</string>
+    <string name="action_play_again">Play Again</string>
+</resources>

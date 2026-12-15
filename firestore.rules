@@ -1,0 +1,273 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && !id.matches('.*/.*');
+    }
+
+    function isValidAvatarId(av) {
+      return av is string && av.size() >= 2 && av.size() <= 32 && av.matches('^[a-zA-Z0-9_:-]+$');
+    }
+
+    function getRoom(roomId) {
+      return get(/databases/$(database)/documents/online_rooms/$(roomId));
+    }
+
+    function isValidLeaderboardEntry(data, userId) {
+      return data.keys().size() == 10
+        && data.keys().hasAll([
+          'userId', 'displayName', 'avatarId', 'matchesPlayed', 'matchesWon',
+          'totalMatchPoints', 'highestBidWon', 'rating', 'createdAt', 'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40
+        && isValidAvatarId(data.avatarId)
+        && data.matchesPlayed is int && data.matchesPlayed >= 0 && data.matchesPlayed <= 100000
+        && data.matchesWon is int && data.matchesWon >= 0 && data.matchesWon <= data.matchesPlayed
+        && data.totalMatchPoints is int && data.totalMatchPoints >= 0 && data.totalMatchPoints <= 1000000
+        && data.highestBidWon is int && data.highestBidWon >= 0 && data.highestBidWon <= 32
+        && data.rating is int && data.rating >= 0 && data.rating <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOnlineRoom(data) {
+      return data.keys().size() == 36
+        && data.keys().hasAll([
+          'roomCode', 'hostId', 'hostName', 'ruleSetName', 'targetMatchPoints',
+          'pairBonusEnabled', 'maxPlayers', 'status', 'publicRoom',
+          'memberUids', 'seatUids', 'seatNames', 'seatAvatars', 'roundNumber', 'dealerSeat',
+          'phaseName', 'currentTurnSeat', 'highestBid', 'highestBidderSeat',
+          'bidMultiplier', 'trumpRevealed', 'revealedTrumpCode', 'tricksCompleted',
+          'teamAPoints', 'teamBPoints', 'teamAMatchScore', 'teamBMatchScore',
+          'lastTrickWinnerSeat', 'trickPendingResolution', 'winningTeam',
+          'statusMessage', 'seatLabels', 'seatCardCounts', 'currentTrickEntries',
+          'createdAt', 'updatedAt'
+        ])
+        && data.roomCode is string && data.roomCode.size() >= 4 && data.roomCode.size() <= 16
+        && data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 40
+        && data.ruleSetName in ['STANDARD_29', 'EXPANDED_32']
+        && data.targetMatchPoints is int && data.targetMatchPoints >= 2 && data.targetMatchPoints <= 20
+        && data.pairBonusEnabled is bool
+        && data.maxPlayers in [4, 6]
+        && ((data.ruleSetName == 'STANDARD_29' && data.maxPlayers == 4)
+            || (data.ruleSetName == 'EXPANDED_32' && data.maxPlayers == 6))
+        && data.status in ['WAITING', 'PLAYING', 'FINISHED']
+        && data.publicRoom is bool
+        && data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= data.maxPlayers
+        && data.seatUids is list && data.seatUids.size() >= 1 && data.seatUids.size() <= data.maxPlayers
+        && data.seatNames is list && data.seatNames.size() >= 1 && data.seatNames.size() <= data.maxPlayers
+        && data.seatAvatars is list && data.seatAvatars.size() >= 1 && data.seatAvatars.size() <= data.maxPlayers
+        && data.roundNumber is int && data.roundNumber >= 0 && data.roundNumber <= 500
+        && data.dealerSeat is int && data.dealerSeat >= 0 && data.dealerSeat < data.maxPlayers
+        && data.phaseName is string && data.phaseName.size() >= 1 && data.phaseName.size() <= 32
+        && data.currentTurnSeat is int && data.currentTurnSeat >= 0 && data.currentTurnSeat < data.maxPlayers
+        && data.highestBid is int && data.highestBid >= 0 && data.highestBid <= 32
+        && data.highestBidderSeat is int && data.highestBidderSeat >= -1 && data.highestBidderSeat < data.maxPlayers
+        && data.bidMultiplier in [1, 2, 4]
+        && data.trumpRevealed is bool
+        && data.revealedTrumpCode in ['', 'S', 'H', 'D', 'C']
+        && data.tricksCompleted is int && data.tricksCompleted >= 0 && data.tricksCompleted <= 8
+        && data.teamAPoints is int && data.teamAPoints >= 0 && data.teamAPoints <= 36
+        && data.teamBPoints is int && data.teamBPoints >= 0 && data.teamBPoints <= 36
+        && data.teamAMatchScore is int && data.teamAMatchScore >= -50 && data.teamAMatchScore <= 100
+        && data.teamBMatchScore is int && data.teamBMatchScore >= -50 && data.teamBMatchScore <= 100
+        && data.lastTrickWinnerSeat is int && data.lastTrickWinnerSeat >= -1 && data.lastTrickWinnerSeat < data.maxPlayers
+        && data.trickPendingResolution is bool
+        && data.winningTeam is int && data.winningTeam >= -1 && data.winningTeam <= 1
+        && data.statusMessage is string && data.statusMessage.size() <= 240
+        && data.seatLabels is list && data.seatLabels.size() <= 6
+        && data.seatCardCounts is list && data.seatCardCounts.size() <= 6
+        && data.currentTrickEntries is list && data.currentTrickEntries.size() <= 6
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function canMutateRoom(data, prev) {
+      let uid = request.auth.uid;
+      let isHost = uid == prev.hostId;
+      let isWaiting = prev.status == 'WAITING' && data.status == 'WAITING';
+      let lobbyKeysOnly = data.diff(prev).affectedKeys().hasOnly([
+        'memberUids', 'seatUids', 'seatNames', 'seatAvatars', 'seatLabels', 'updatedAt'
+      ]);
+      let profileKeysOnly = data.diff(prev).affectedKeys().hasOnly([
+        'seatNames', 'seatAvatars', 'updatedAt'
+      ]);
+      return isHost && (
+          (prev.status == 'WAITING' && data.status in ['WAITING', 'PLAYING'])
+          || (prev.status == 'PLAYING' && data.status in ['PLAYING', 'FINISHED'])
+        ) && (prev.hostId in data.memberUids)
+        || (
+          isWaiting && !isHost && !(uid in prev.memberUids)
+          && prev.memberUids.size() < prev.maxPlayers
+          && lobbyKeysOnly
+          && data.memberUids.size() == prev.memberUids.size() + 1
+          && data.memberUids.hasAll(prev.memberUids)
+          && (uid in data.memberUids)
+          && data.seatUids.size() == prev.seatUids.size() + 1
+          && data.seatUids[prev.seatUids.size()] == uid
+          && data.seatNames.size() == prev.seatNames.size() + 1
+          && data.seatAvatars.size() == prev.seatAvatars.size() + 1
+          && isValidAvatarId(data.seatAvatars[prev.seatAvatars.size()])
+        )
+        || (
+          isWaiting && !isHost && (uid in prev.memberUids)
+          && lobbyKeysOnly
+          && data.memberUids.size() == prev.memberUids.size() - 1
+          && prev.memberUids.hasAll(data.memberUids)
+          && !(uid in data.memberUids)
+          && data.seatUids.size() == prev.seatUids.size() - 1
+          && data.seatNames.size() == prev.seatNames.size() - 1
+          && data.seatAvatars.size() == prev.seatAvatars.size() - 1
+        )
+        || (
+          isWaiting && (uid in prev.memberUids)
+          && profileKeysOnly
+          && data.seatNames.size() == prev.seatNames.size()
+          && data.seatAvatars.size() == prev.seatAvatars.size()
+        );
+    }
+
+    function isValidSeatHand(data) {
+      return data.keys().size() == 5
+        && data.keys().hasAll(['hostId', 'seatUid', 'cardIds', 'hiddenTrumpCode', 'updatedAt'])
+        && data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128
+        && data.seatUid is string && data.seatUid.size() >= 1 && data.seatUid.size() <= 128
+        && data.cardIds is list && data.cardIds.size() <= 8
+        && data.hiddenTrumpCode in ['', 'S', 'H', 'D', 'C']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomAction(data) {
+      return data.keys().size() == 8
+        && data.keys().hasAll([
+          'senderUid', 'hostId', 'memberUids', 'seatIndex',
+          'actionType', 'intValue', 'stringValue', 'createdAt'
+        ])
+        && data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128
+        && data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128
+        && data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 6
+        && data.seatIndex is int && data.seatIndex >= 0 && data.seatIndex <= 5
+        && data.actionType in [
+          'BID', 'PASS', 'DOUBLE', 'SELECT_TRUMP',
+          'REVEAL_TRUMP', 'PLAY_CARD', 'NEXT_ROUND', 'REMATCH'
+        ]
+        && data.intValue is int && data.intValue >= -1 && data.intValue <= 32
+        && data.stringValue is string && data.stringValue.size() <= 32
+        && data.createdAt is timestamp;
+    }
+
+    match /leaderboard/{userId} {
+      allow get: if isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.auth.uid == userId
+        && isValidId(userId)
+        && isValidLeaderboardEntry(request.resource.data, userId)
+        && request.resource.data.createdAt <= request.time
+        && request.resource.data.updatedAt <= request.time;
+      allow update: if isSignedIn()
+        && request.auth.uid == userId
+        && isValidLeaderboardEntry(request.resource.data, userId)
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt <= request.time
+        && request.resource.data.matchesPlayed >= resource.data.matchesPlayed
+        && request.resource.data.matchesWon >= resource.data.matchesWon
+        && request.resource.data.totalMatchPoints >= resource.data.totalMatchPoints
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName', 'avatarId', 'matchesPlayed', 'matchesWon',
+          'totalMatchPoints', 'highestBidWon', 'rating', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /online_rooms/{roomId} {
+      allow get: if isSignedIn()
+        && (
+          resource == null
+          || resource.data.publicRoom == true
+          || resource.data.status == 'WAITING'
+          || request.auth.uid in resource.data.memberUids
+        );
+      allow list: if isSignedIn()
+        && (
+          resource.data.publicRoom == true
+          || request.auth.uid in resource.data.memberUids
+        );
+      allow create: if isSignedIn()
+        && isValidId(roomId)
+        && request.resource.data.hostId == request.auth.uid
+        && request.resource.data.roomCode == roomId
+        && request.resource.data.status == 'WAITING'
+        && request.resource.data.memberUids.size() == 1
+        && request.resource.data.memberUids[0] == request.auth.uid
+        && request.resource.data.seatUids.size() == 1
+        && request.resource.data.seatUids[0] == request.auth.uid
+        && request.resource.data.seatNames.size() == 1
+        && request.resource.data.seatAvatars.size() == 1
+        && isValidAvatarId(request.resource.data.seatAvatars[0])
+        && isValidOnlineRoom(request.resource.data)
+        && request.resource.data.createdAt <= request.time
+        && request.resource.data.updatedAt <= request.time;
+      allow update: if isSignedIn()
+        && resource.data.status != 'FINISHED'
+        && request.resource.data.hostId == resource.data.hostId
+        && request.resource.data.roomCode == resource.data.roomCode
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.ruleSetName == resource.data.ruleSetName
+        && request.resource.data.maxPlayers == resource.data.maxPlayers
+        && request.resource.data.updatedAt <= request.time
+        && isValidOnlineRoom(request.resource.data)
+        && canMutateRoom(request.resource.data, resource.data);
+      allow delete: if isSignedIn()
+        && resource.data.hostId == request.auth.uid
+        && resource.data.status == 'WAITING';
+
+      match /seat_hands/{seatUid} {
+        allow get: if isSignedIn()
+          && (request.auth.uid == seatUid || (resource != null && resource.data.hostId == request.auth.uid));
+        allow list: if false;
+        allow create, update: if isSignedIn()
+          && isValidId(seatUid)
+          && isValidSeatHand(request.resource.data)
+          && request.resource.data.hostId == request.auth.uid
+          && request.resource.data.seatUid == seatUid
+          && request.resource.data.updatedAt <= request.time
+          && exists(/databases/$(database)/documents/online_rooms/$(roomId))
+          && getRoom(roomId).data.hostId == request.auth.uid
+          && (seatUid in getRoom(roomId).data.memberUids);
+        allow delete: if isSignedIn() && resource.data.hostId == request.auth.uid;
+      }
+
+      match /actions/{actionId} {
+        allow get: if isSignedIn()
+          && (resource == null || resource.data.senderUid == request.auth.uid || resource.data.hostId == request.auth.uid);
+        allow list: if isSignedIn() && resource.data.hostId == request.auth.uid;
+        allow create: if isSignedIn()
+          && isValidId(actionId)
+          && isValidRoomAction(request.resource.data)
+          && request.resource.data.senderUid == request.auth.uid
+          && request.resource.data.createdAt <= request.time
+          && exists(/databases/$(database)/documents/online_rooms/$(roomId))
+          && (request.auth.uid in getRoom(roomId).data.memberUids)
+          && getRoom(roomId).data.status == 'PLAYING'
+          && request.resource.data.hostId == getRoom(roomId).data.hostId;
+        allow update: if false;
+        allow delete: if isSignedIn()
+          && (resource.data.hostId == request.auth.uid || resource.data.senderUid == request.auth.uid);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Wanderlust29",
+  "description": "Multiplayer 29 and 32 card game with 4-player and 6-player modes, AI opponents, Bluetooth/Wi-Fi local play, online matchmaking, real-time score tracking, and global leaderboards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
