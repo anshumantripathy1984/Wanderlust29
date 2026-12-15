@@ -48,6 +48,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +60,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.game.RuleSet
 import com.example.multiplayer.DiscoveredEndpoint
@@ -85,6 +90,7 @@ fun LocalMultiplayerLobbyScreen(
     lobbyState: LobbyUiState,
     playerName: String,
     hasBluetoothPermissions: Boolean,
+    onCheckBluetoothPermissions: () -> Boolean,
     requiredBluetoothPermissions: Array<String>,
     isBluetoothDiscoverable: Boolean,
     onCreateDiscoverableIntent: () -> Intent,
@@ -102,8 +108,20 @@ fun LocalMultiplayerLobbyScreen(
     var manualIp by remember { mutableStateOf("") }
     var manualPort by remember { mutableStateOf("") }
     var permissionDeniedNote by remember { mutableStateOf(false) }
+    var btPermissionsGranted by remember(hasBluetoothPermissions) { mutableStateOf(hasBluetoothPermissions) }
     var discoverableGranted by remember(lobbyState.isHost, lobbyState.transportType, isBluetoothDiscoverable) {
         mutableStateOf(isBluetoothDiscoverable)
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                btPermissionsGranted = onCheckBluetoothPermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val btDiscoverableLauncher = rememberLauncherForActivityResult(
@@ -116,7 +134,8 @@ fun LocalMultiplayerLobbyScreen(
     val btPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        val granted = results.values.all { it }
+        val granted = results.values.all { it } || onCheckBluetoothPermissions()
+        btPermissionsGranted = granted
         if (granted) {
             permissionDeniedNote = false
             pendingBtAction?.invoke()
@@ -127,12 +146,27 @@ fun LocalMultiplayerLobbyScreen(
     }
 
     fun runWithTransportPermissions(type: TransportType, action: () -> Unit) {
-        if (type == TransportType.BLUETOOTH && !hasBluetoothPermissions) {
+        val liveGranted = if (type == TransportType.BLUETOOTH) {
+            onCheckBluetoothPermissions().also { btPermissionsGranted = it }
+        } else {
+            true
+        }
+        if (type == TransportType.BLUETOOTH && !liveGranted) {
             pendingBtAction = action
             btPermissionLauncher.launch(requiredBluetoothPermissions)
         } else {
             permissionDeniedNote = false
             action()
+        }
+    }
+
+    LaunchedEffect(selectedTabIsHost, lobbyState.transportType, btPermissionsGranted) {
+        if (!selectedTabIsHost &&
+            lobbyState.transportType == TransportType.BLUETOOTH &&
+            btPermissionsGranted &&
+            lobbyState.status is TransportStatus.Idle
+        ) {
+            onStartDiscovery(TransportType.BLUETOOTH)
         }
     }
 
@@ -274,7 +308,7 @@ fun LocalMultiplayerLobbyScreen(
                         is TransportStatus.Hosting -> "Hosting table at ${st.addressLabel}"
                         TransportStatus.Discovering -> "Scanning nearby ${lobbyState.transportType.label} tables..."
                         is TransportStatus.DiscoveryComplete -> if (st.activeFoundCount == 0) {
-                            "Scan finished · No active nearby Bluetooth hosts detected. Ask the host to tap 'Make Phone Discoverable' and tap Scan again."
+                            "Scan finished · No active nearby Bluetooth hosts detected. Make sure the host phone opened a Bluetooth table (or Location is ON in quick settings) and tap Scan again."
                         } else {
                             "Scan complete · Found ${st.activeFoundCount} active nearby Bluetooth device(s)."
                         }

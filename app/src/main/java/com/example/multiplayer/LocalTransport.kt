@@ -13,7 +13,8 @@ data class DiscoveredEndpoint(
     val hostAddress: String = "",
     val port: Int = 0,
     val bluetoothAddress: String = "",
-    val isActiveNearby: Boolean = false
+    val isActiveNearby: Boolean = false,
+    val isBleGatt: Boolean = false
 )
 
 data class ConnectedPeer(

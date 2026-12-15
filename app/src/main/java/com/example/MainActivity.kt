@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -68,22 +69,33 @@ fun Royal29App(viewModel: Royal29ViewModel = viewModel()) {
     val application = context.applicationContext as Application
     val scope = rememberCoroutineScope()
 
-    var currentUser by remember { mutableStateOf<FirebaseUser?>(Firebase.auth.currentUser) }
+    var firstFrameRendered by remember { mutableStateOf(false) }
+    var currentUser by remember { mutableStateOf<FirebaseUser?>(null) }
     var isSigningIn by remember { mutableStateOf(false) }
     var authErrorMessage by remember { mutableStateOf<String?>(null) }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-        }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose {
-            Firebase.auth.removeAuthStateListener(listener)
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        firstFrameRendered = true
+    }
+
+    DisposableEffect(firstFrameRendered) {
+        if (!firstFrameRendered) {
+            onDispose { }
+        } else {
+            currentUser = Firebase.auth.currentUser
+            val listener = FirebaseAuth.AuthStateListener { auth ->
+                currentUser = auth.currentUser
+            }
+            Firebase.auth.addAuthStateListener(listener)
+            onDispose {
+                Firebase.auth.removeAuthStateListener(listener)
+            }
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (Firebase.auth.currentUser == null) {
+    LaunchedEffect(firstFrameRendered) {
+        if (firstFrameRendered && Firebase.auth.currentUser == null) {
             currentUser = GoogleAuthManager.attemptAutoSignIn(context)
         }
     }
@@ -222,6 +234,9 @@ fun Royal29App(viewModel: Royal29ViewModel = viewModel()) {
                 lobbyState = lobbyState,
                 playerName = config.playerName,
                 hasBluetoothPermissions = viewModel.sessionManager.bluetoothTransport.hasRequiredPermissions(),
+                onCheckBluetoothPermissions = {
+                    viewModel.sessionManager.bluetoothTransport.hasRequiredPermissions()
+                },
                 requiredBluetoothPermissions = viewModel.sessionManager.bluetoothTransport.requiredPermissions(),
                 isBluetoothDiscoverable = viewModel.sessionManager.bluetoothTransport.isDiscoverable(),
                 onCreateDiscoverableIntent = {

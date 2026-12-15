@@ -12,14 +12,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.BufferedReader
@@ -41,6 +44,13 @@ class BluetoothTransport(private val context: Context) : LocalTransport {
         context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
     private val adapter: BluetoothAdapter? = bluetoothManager?.adapter
 
+    private val bleBridge = BleGattBridge(
+        context = context,
+        bluetoothManager = bluetoothManager,
+        adapter = adapter,
+        hasPermissions = ::hasRequiredPermissions
+    )
+
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverSocket: BluetoothServerSocket? = null
     private var clientSocket: BluetoothSocket? = null
@@ -48,6 +58,7 @@ class BluetoothTransport(private val context: Context) : LocalTransport {
     private val peerSockets = ConcurrentHashMap<String, BluetoothSocket>()
     private val peerWriters = ConcurrentHashMap<String, BufferedWriter>()
     private var acceptJob: Job? = null
+    private var discoveryJob: Job? = null
     private var discoveryReceiver: BroadcastReceiver? = null
 
     fun hasRequiredPermissions(): Boolean {
@@ -86,6 +97,12 @@ class BluetoothTransport(private val context: Context) : LocalTransport {
         }
     }
 
+    fun isSystemLocationEnabled(): Boolean {
+        val lm = context.applicationContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            ?: return true
+        return LocationManagerCompat.isLocationEnabled(lm)
+    }
+
     @SuppressLint("MissingPermission")
     override fun startHosting(
         hostPlayerName: String,
@@ -106,9 +123,22 @@ class BluetoothTransport(private val context: Context) : LocalTransport {
         closeAll()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+        bleBridge.startHosting(
+            hostPlayerName = hostPlayerName,
+            maxRemotePeers = maxRemotePeers,
+            scope = scope,
+            onPeerConnected = onPeerConnected,
+            onPacketReceived = onPacketReceived,
+            onPeerDisconnected = onPeerDisconnected
+        )
+
         acceptJob = scope.launch {
             try {
-                val server = adapter.listenUsingRfcommWithServiceRecord(SERVICE_NAME, APP_UUID)
+                val server = runCatching {
+                    adapter.listenUsingInsecureRfcommWithServiceRecord(SERVICE_NAME, APP_UUID)
+                }.getOrElse {
+                    adapter.listenUsingRfcommWithServiceRecord(SERVICE_NAME, APP_UUID)
+                }
                 serverSocket = server
                 val deviceName = runCatching { adapter.name }.getOrNull() ?: hostPlayerName
                 onStatusChanged(TransportStatus.Hosting("Bluetooth: $deviceName"))
@@ -145,7 +175,7 @@ class BluetoothTransport(private val context: Context) : LocalTransport {
                 onStatusChanged(TransportStatus.Error("Bluetooth permission denied."))
             } catch (e: Exception) {
                 if (scope.isActive) {
-                    Log.w(TAG, "Bluetooth host ended: ${e.message}")
+                    Log.w(TAG, "Bluetooth Classic host ended: ${e.message}")
                     onStatusChanged(TransportStatus.Error(e.localizedMessage ?: "Bluetooth host stopped"))
                 }
             }
@@ -168,12 +198,15 @@ class BluetoothTransport(private val context: Context) : LocalTransport {
             return
         }
         stopDiscovery()
+        if (!scope.isActive) {
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        }
         onStatusChanged(TransportStatus.Discovering)
 
         val bondedAddresses = ConcurrentHashMap.newKeySet<String>()
         val activeScannedAddresses = ConcurrentHashMap.newKeySet<String>()
 
-        // Emit already-paired devices below live scanned results
+        // 1) Emit already-paired devices below active nearby scan results
         runCatching {
             btAdapter.bondedDevices?.forEach { device ->
                 bondedAddresses.add(device.address)
@@ -185,86 +218,101 @@ class BluetoothTransport(private val context: Context) : LocalTransport {
                         detail = "Previously paired · ${device.address}",
                         transportType = TransportType.BLUETOOTH,
                         bluetoothAddress = device.address,
-                        isActiveNearby = false
+                        isActiveNearby = false,
+                        isBleGatt = false
                     )
                 )
             }
         }
 
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context?, intent: Intent?) {
-                when (intent?.action) {
-                    BluetoothDevice.ACTION_FOUND,
-                    BluetoothDevice.ACTION_NAME_CHANGED -> {
-                        val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                        } else {
-                            @Suppress("DEPRECATION")
-                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
-                        }
-                        if (device != null && hasRequiredPermissions()) {
-                            activeScannedAddresses.add(device.address)
-                            val extraName = intent.getStringExtra(BluetoothDevice.EXTRA_NAME)?.takeIf { it.isNotBlank() }
-                            val devName = extraName
-                                ?: runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
-                                ?: "Nearby Bluetooth Device"
-                            val isPaired = device.address in bondedAddresses ||
-                                runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
-                            val detailText = if (isPaired) {
-                                "Active Nearby (Paired) · ${device.address}"
+        // 2) Start fast BLE scan for nearby Wanderlust29 hosts (requires zero OS visibility popup)
+        bleBridge.startScanning(onEndpointFound)
+
+        // 3) Start Classic Bluetooth inquiry (with safe delay after cancelling prior discovery)
+        discoveryJob = scope.launch {
+            val wasDiscovering = runCatching { btAdapter.isDiscovering }.getOrDefault(false)
+            if (wasDiscovering) {
+                runCatching { btAdapter.cancelDiscovery() }
+                delay(200L)
+            }
+            if (!isActive) return@launch
+
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    when (intent?.action) {
+                        BluetoothDevice.ACTION_FOUND,
+                        BluetoothDevice.ACTION_NAME_CHANGED -> {
+                            val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
                             } else {
-                                "Active Nearby · ${device.address}"
+                                @Suppress("DEPRECATION")
+                                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
                             }
-                            onEndpointFound(
-                                DiscoveredEndpoint(
-                                    id = device.address,
-                                    name = devName,
-                                    detail = detailText,
-                                    transportType = TransportType.BLUETOOTH,
-                                    bluetoothAddress = device.address,
-                                    isActiveNearby = true
+                            if (device != null && hasRequiredPermissions()) {
+                                activeScannedAddresses.add(device.address)
+                                val extraName = intent.getStringExtra(BluetoothDevice.EXTRA_NAME)?.takeIf { it.isNotBlank() }
+                                val devName = extraName
+                                    ?: runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
+                                    ?: "Nearby Bluetooth Device"
+                                val isPaired = device.address in bondedAddresses ||
+                                    runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
+                                val detailText = if (isPaired) {
+                                    "Active Nearby (Paired) · ${device.address}"
+                                } else {
+                                    "Active Nearby · ${device.address}"
+                                }
+                                onEndpointFound(
+                                    DiscoveredEndpoint(
+                                        id = device.address,
+                                        name = devName,
+                                        detail = detailText,
+                                        transportType = TransportType.BLUETOOTH,
+                                        bluetoothAddress = device.address,
+                                        isActiveNearby = true,
+                                        isBleGatt = false
+                                    )
                                 )
-                            )
+                            }
                         }
-                    }
-                    BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
-                        onStatusChanged(TransportStatus.DiscoveryComplete(activeScannedAddresses.size))
+                        BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+                            val totalActive = activeScannedAddresses.size + bleBridge.discoveredCount
+                            onStatusChanged(TransportStatus.DiscoveryComplete(totalActive))
+                        }
                     }
                 }
             }
-        }
-        discoveryReceiver = receiver
-        val filter = IntentFilter().apply {
-            addAction(BluetoothDevice.ACTION_FOUND)
-            addAction(BluetoothDevice.ACTION_NAME_CHANGED)
-            addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
-        }
-        // System Bluetooth broadcasts originate from com.android.bluetooth, so RECEIVER_EXPORTED is required on Android 13+
-        ContextCompat.registerReceiver(
-            context.applicationContext,
-            receiver,
-            filter,
-            ContextCompat.RECEIVER_EXPORTED
-        )
-
-        runCatching {
-            if (btAdapter.isDiscovering) {
-                btAdapter.cancelDiscovery()
+            discoveryReceiver = receiver
+            val filter = IntentFilter().apply {
+                addAction(BluetoothDevice.ACTION_FOUND)
+                addAction(BluetoothDevice.ACTION_NAME_CHANGED)
+                addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
             }
-        }
-        val started = runCatching { btAdapter.startDiscovery() }.getOrDefault(false)
-        if (!started) {
-            Log.w(TAG, "BluetoothAdapter.startDiscovery() returned false")
-            onStatusChanged(
-                TransportStatus.Error(
-                    "Could not start live Bluetooth scan. Ensure Bluetooth (and Location on Android 11 or older) is turned ON, then tap Scan again."
-                )
+            ContextCompat.registerReceiver(
+                context.applicationContext,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
             )
+
+            val started = runCatching { btAdapter.startDiscovery() }.getOrDefault(false)
+            if (!started) {
+                Log.w(TAG, "BluetoothAdapter.startDiscovery() returned false")
+                if (bleBridge.discoveredCount == 0 && !isSystemLocationEnabled()) {
+                    onStatusChanged(
+                        TransportStatus.Error(
+                            "Live Bluetooth scan needs Location turned ON in quick settings on this device. Turn Location ON and tap Scan."
+                        )
+                    )
+                }
+            }
         }
     }
 
     @SuppressLint("MissingPermission")
     override fun stopDiscovery() {
+        discoveryJob?.cancel()
+        discoveryJob = null
+        bleBridge.stopScanning()
         discoveryReceiver?.let { receiver ->
             runCatching { context.applicationContext.unregisterReceiver(receiver) }
         }
@@ -296,12 +344,28 @@ class BluetoothTransport(private val context: Context) : LocalTransport {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         onStatusChanged(TransportStatus.Connecting(endpoint.name))
 
+        if (endpoint.isBleGatt) {
+            bleBridge.connectToHost(
+                endpoint = endpoint,
+                localPlayerName = localPlayerName,
+                localPeerId = localPeerId,
+                scope = scope,
+                onPacketReceived = onPacketReceived,
+                onDisconnected = onDisconnected,
+                onStatusChanged = onStatusChanged
+            )
+            return
+        }
+
         scope.launch {
             try {
                 runCatching { btAdapter.cancelDiscovery() }
                 val device = btAdapter.getRemoteDevice(endpoint.bluetoothAddress)
-                val socket = device.createRfcommSocketToServiceRecord(APP_UUID)
-                socket.connect()
+                val socket = runCatching {
+                    device.createInsecureRfcommSocketToServiceRecord(APP_UUID).also { it.connect() }
+                }.getOrElse {
+                    device.createRfcommSocketToServiceRecord(APP_UUID).also { it.connect() }
+                }
                 clientSocket = socket
                 val writer = BufferedWriter(OutputStreamWriter(socket.outputStream, Charsets.UTF_8))
                 clientWriter = writer
@@ -335,8 +399,9 @@ class BluetoothTransport(private val context: Context) : LocalTransport {
     }
 
     override fun sendToPeer(peerId: String, packet: NetworkPacket) {
-        val writer = peerWriters[peerId] ?: return
         val json = MultiplayerCodec.encode(packet)
+        if (bleBridge.sendToPeer(peerId, json, scope)) return
+        val writer = peerWriters[peerId] ?: return
         scope.launch {
             runCatching {
                 synchronized(writer) {
@@ -350,6 +415,7 @@ class BluetoothTransport(private val context: Context) : LocalTransport {
 
     override fun sendToAllPeers(packet: NetworkPacket) {
         val json = MultiplayerCodec.encode(packet)
+        bleBridge.sendToAllPeers(json, scope)
         peerWriters.values.forEach { writer ->
             scope.launch {
                 runCatching {
@@ -364,8 +430,9 @@ class BluetoothTransport(private val context: Context) : LocalTransport {
     }
 
     override fun sendToHost(packet: NetworkPacket) {
-        val writer = clientWriter ?: return
         val json = MultiplayerCodec.encode(packet)
+        if (bleBridge.sendToHost(json, scope)) return
+        val writer = clientWriter ?: return
         scope.launch {
             runCatching {
                 synchronized(writer) {
@@ -379,6 +446,7 @@ class BluetoothTransport(private val context: Context) : LocalTransport {
 
     override fun closeAll() {
         stopDiscovery()
+        bleBridge.closeAll()
         acceptJob?.cancel()
         runCatching { serverSocket?.close() }
         serverSocket = null
