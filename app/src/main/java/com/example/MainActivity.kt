@@ -86,6 +86,9 @@ fun Royal29App(viewModel: Royal29ViewModel = viewModel()) {
             currentUser = Firebase.auth.currentUser
             val listener = FirebaseAuth.AuthStateListener { auth ->
                 currentUser = auth.currentUser
+                if (auth.currentUser != null) {
+                    authErrorMessage = null
+                }
             }
             Firebase.auth.addAuthStateListener(listener)
             onDispose {

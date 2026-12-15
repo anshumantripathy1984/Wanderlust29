@@ -51,7 +51,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
-private tailrec fun Context?.findActivity(): Activity? = when (this) {
+internal tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
@@ -141,6 +141,17 @@ object GoogleAuthManager {
                     "Google Sign-In was cancelled or blocked. Note: for other Gmail accounts to sign in, the project's Google Cloud OAuth Consent Screen must be published to Production (or each Gmail added as a Test User) with this APK's SHA-1 registered in Firebase."
                 }
             }
+            is NoCredentialException -> {
+                val detail = error.errorMessage?.toString()?.takeIf { it.isNotBlank() }
+                    ?: "verify a Google account is signed in on this phone and allowed in OAuth consent settings"
+                "No eligible Google account available for sign-in ($detail)."
+            }
+            is GetCredentialException -> {
+                val detail = error.errorMessage?.toString()?.takeIf { it.isNotBlank() }
+                    ?: error.message
+                    ?: "Google Sign-In failed"
+                "$detail [${error.type}]"
+            }
             else -> error.message?.takeIf { it.isNotBlank() } ?: "Google Sign-In failed."
         }
     }
@@ -160,7 +171,8 @@ object GoogleAuthManager {
         withContext(NonCancellable) {
             Firebase.auth.signOut()
             runCatching {
-                CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
+                CredentialManager.create(context.findActivity() ?: context)
+                    .clearCredentialState(ClearCredentialStateRequest())
             }
         }
     }

@@ -109,15 +109,8 @@ class MultiplayerSessionManager(context: Context) {
         transport.startDiscovery(
             onEndpointFound = { endpoint ->
                 _lobbyState.update { state ->
-                    val existing = state.discoveredEndpoints.firstOrNull { it.id == endpoint.id }
-                    val merged = if (existing?.isActiveNearby == true && !endpoint.isActiveNearby) {
-                        existing
-                    } else {
-                        endpoint
-                    }
-                    val updated = (state.discoveredEndpoints.filterNot { it.id == endpoint.id } + merged)
-                        .sortedByDescending { it.isActiveNearby }
-                    state.copy(discoveredEndpoints = updated)
+                    val updatedList = mergeDiscoveredEndpoints(state.discoveredEndpoints, endpoint)
+                    state.copy(discoveredEndpoints = updatedList)
                 }
             },
             onEndpointLost = { id ->
@@ -296,6 +289,27 @@ class MultiplayerSessionManager(context: Context) {
                 connectedPeers = emptyList(),
                 localSeatIndex = 0
             )
+        }
+    }
+
+    companion object {
+        private const val FALLBACK_BT_NAME = "Nearby Bluetooth Device"
+
+        internal fun mergeDiscoveredEndpoints(
+            current: List<DiscoveredEndpoint>,
+            incoming: DiscoveredEndpoint
+        ): List<DiscoveredEndpoint> {
+            val existing = current.firstOrNull { it.id == incoming.id }
+            val merged = when {
+                existing?.isActiveNearby == true && !incoming.isActiveNearby -> existing
+                existing != null &&
+                    existing.isActiveNearby == incoming.isActiveNearby &&
+                    incoming.name == FALLBACK_BT_NAME &&
+                    existing.name != FALLBACK_BT_NAME -> incoming.copy(name = existing.name)
+                else -> incoming
+            }
+            return (current.filterNot { it.id == incoming.id } + merged)
+                .sortedByDescending { it.isActiveNearby }
         }
     }
 }
