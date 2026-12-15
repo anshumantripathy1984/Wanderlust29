@@ -136,6 +136,7 @@ fun Royal29App(viewModel: Royal29ViewModel = viewModel()) {
     val onlineGameState = onlineViewModel?.onlineGameState?.collectAsStateWithLifecycle()?.value
     val onlineLocalSeat = onlineViewModel?.localSeatIndex?.collectAsStateWithLifecycle()?.value ?: 0
     val onlineIsRemote = onlineViewModel?.isRemoteGuest?.collectAsStateWithLifecycle()?.value ?: false
+    val onlineStatusBanner = onlineViewModel?.statusBanner?.collectAsStateWithLifecycle()?.value
     val shouldNavigateOnline = onlineViewModel?.shouldNavigateToTable?.collectAsStateWithLifecycle()?.value ?: false
 
     LaunchedEffect(shouldNavigateOffline) {
@@ -266,6 +267,8 @@ fun Royal29App(viewModel: Royal29ViewModel = viewModel()) {
                     state = onlineGameState,
                     localSeatIndex = onlineLocalSeat,
                     isRemoteClient = onlineIsRemote,
+                    onlineStatusBanner = onlineStatusBanner,
+                    onDismissStatusBanner = { onlineViewModel.clearBanner() },
                     soundEnabled = config.soundEnabled,
                     onToggleSound = {
                         viewModel.updateDraftConfig { it.copy(soundEnabled = !it.soundEnabled) }

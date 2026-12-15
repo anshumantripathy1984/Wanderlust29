@@ -138,6 +138,8 @@ fun GameTableScreen(
     state: GameState,
     localSeatIndex: Int,
     isRemoteClient: Boolean,
+    onlineStatusBanner: String? = null,
+    onDismissStatusBanner: () -> Unit = {},
     soundEnabled: Boolean = true,
     onToggleSound: () -> Unit = {},
     tableFeltTheme: TableFeltTheme = TableFeltTheme.EMERALD_BAIZE,
@@ -389,6 +391,26 @@ fun GameTableScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
                         )
+                    }
+
+                    if (!onlineStatusBanner.isNullOrBlank()) {
+                        Surface(
+                            onClick = onDismissStatusBanner,
+                            color = TeamBRuby.copy(alpha = 0.25f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, TeamBRuby.copy(alpha = 0.8f)),
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .padding(horizontal = 16.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "$onlineStatusBanner (Tap to dismiss)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextOnDark,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
                     }
 
                     // Center Felt Arena (Seats + Played Trick Cards)

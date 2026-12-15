@@ -89,6 +89,33 @@ class MultiplayerAndAuthTest {
         val fallbackActive = active.copy(name = "Nearby Bluetooth Device")
         list = MultiplayerSessionManager.mergeDiscoveredEndpoints(list, fallbackActive)
         assertEquals("Host Pixel", list.first { it.id == active.id }.name)
+
+        // Ensure placeholder phone name gets replaced once ACTION_NAME_CHANGED delivers real name,
+        // and BLE game host sorts above Classic devices
+        val unnamedPhone = DiscoveredEndpoint(
+            id = "AA:BB:CC:DD:EE:03",
+            name = "Nearby Phone (EE:03)",
+            detail = "Active Nearby · AA:BB:CC:DD:EE:03",
+            transportType = TransportType.BLUETOOTH,
+            bluetoothAddress = "AA:BB:CC:DD:EE:03",
+            isActiveNearby = true
+        )
+        list = MultiplayerSessionManager.mergeDiscoveredEndpoints(list, unnamedPhone)
+        val resolvedPhone = unnamedPhone.copy(name = "iQOO 7")
+        list = MultiplayerSessionManager.mergeDiscoveredEndpoints(list, resolvedPhone)
+        assertEquals("iQOO 7", list.first { it.id == unnamedPhone.id }.name)
+
+        val bleHost = DiscoveredEndpoint(
+            id = "ble:AA:BB:CC:DD:EE:04",
+            name = "Arjun (Game Table)",
+            detail = "Active Nearby · BLE Game Host · AA:BB:CC:DD:EE:04",
+            transportType = TransportType.BLUETOOTH,
+            bluetoothAddress = "AA:BB:CC:DD:EE:04",
+            isActiveNearby = true,
+            isBleGatt = true
+        )
+        list = MultiplayerSessionManager.mergeDiscoveredEndpoints(list, bleHost)
+        assertEquals(bleHost.id, list.first().id)
     }
 
     @Test

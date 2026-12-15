@@ -44,6 +44,8 @@ internal class BleGattBridge(
     companion object {
         private const val TAG = "BleGattBridge"
         val SERVICE_UUID: UUID = UUID.fromString("fa87c0d0-afac-11de-8a39-0800200c9a66")
+        // 16-bit Service Data UUID (only 4 bytes overhead) so UTF-8 host player name fits cleanly in 31-byte scanResponse
+        val NAME_SERVICE_UUID: UUID = UUID.fromString("0000FE29-0000-1000-8000-00805F9B34FB")
         val CHAR_NOTIFY_UUID: UUID = UUID.fromString("fa87c0d0-afac-11de-8a39-0800200c9a67")
         val CHAR_WRITE_UUID: UUID = UUID.fromString("fa87c0d0-afac-11de-8a39-0800200c9a68")
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
@@ -227,11 +229,21 @@ internal class BleGattBridge(
 
         val nameBytes = hostPlayerName.trim().ifBlank { "Wanderlust29" }
             .encodeToByteArray()
-            .let { if (it.size > 18) it.copyOf(18) else it }
+            .let { if (it.size > 20) it.copyOf(20) else it }
         val scanResponse = AdvertiseData.Builder()
             .setIncludeDeviceName(false)
-            .addServiceData(ParcelUuid(SERVICE_UUID), nameBytes)
+            .addServiceData(ParcelUuid(NAME_SERVICE_UUID), nameBytes)
             .build()
+
+        val primaryOnlyCallback = object : AdvertiseCallback() {
+            override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+                Log.d(TAG, "BLE primary-only hosting advertisement started")
+            }
+
+            override fun onStartFailure(errorCode: Int) {
+                Log.w(TAG, "BLE primary-only hosting advertisement failed: $errorCode")
+            }
+        }
 
         val advCallback = object : AdvertiseCallback() {
             override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
@@ -239,7 +251,13 @@ internal class BleGattBridge(
             }
 
             override fun onStartFailure(errorCode: Int) {
-                Log.w(TAG, "BLE hosting advertisement failed: $errorCode")
+                Log.w(TAG, "BLE hosting advertisement failed ($errorCode), retrying without scanResponse")
+                if (errorCode == ADVERTISE_FAILED_DATA_TOO_LARGE && hasPermissions()) {
+                    advertiseCallback = primaryOnlyCallback
+                    runCatching {
+                        bleAdvertiser.startAdvertising(settings, data, primaryOnlyCallback)
+                    }
+                }
             }
         }
         advertiseCallback = advCallback
@@ -248,7 +266,10 @@ internal class BleGattBridge(
         }
     }
 
-    fun startScanning(onBleEndpointFound: (DiscoveredEndpoint) -> Unit) {
+    fun startScanning(
+        onBleEndpointFound: (DiscoveredEndpoint) -> Unit,
+        onBleScanFailed: ((Int) -> Unit)? = null
+    ) {
         val btAdapter = adapter ?: return
         if (!btAdapter.isEnabled || !hasPermissions()) return
 
@@ -261,23 +282,23 @@ internal class BleGattBridge(
         val filter = ScanFilter.Builder()
             .setServiceUuid(ParcelUuid(SERVICE_UUID))
             .build()
-        val settings = ScanSettings.Builder()
+        val settingsBuilder = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-            .build()
+            .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
+            .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+            .setNumOfMatches(ScanSettings.MATCH_NUM_MAX_ADVERTISEMENT)
+            .setReportDelay(0L)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            settingsBuilder.setLegacy(false)
+        }
+        val settings = settingsBuilder.build()
 
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 if (!hasPermissions()) return
                 val device = result.device ?: return
                 discoveredBleAddresses.add(device.address)
-                val hostLabel = result.scanRecord
-                    ?.getServiceData(ParcelUuid(SERVICE_UUID))
-                    ?.toString(Charsets.UTF_8)
-                    ?.trim()
-                    ?.takeIf { it.isNotBlank() }
-                    ?: result.scanRecord?.deviceName?.takeIf { it.isNotBlank() }
-                    ?: runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
-                    ?: "Wanderlust29 Table"
+                val hostLabel = resolveHostLabel(result, device)
                 onBleEndpointFound(
                     DiscoveredEndpoint(
                         id = "ble:${device.address}",
@@ -291,14 +312,50 @@ internal class BleGattBridge(
                 )
             }
 
+            override fun onBatchScanResults(results: MutableList<ScanResult>) {
+                results.forEach { onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES, it) }
+            }
+
             override fun onScanFailed(errorCode: Int) {
                 Log.w(TAG, "BLE scan failed with code $errorCode")
+                if (errorCode != SCAN_FAILED_ALREADY_STARTED) {
+                    onBleScanFailed?.invoke(errorCode)
+                }
             }
         }
         scanCallback = callback
         runCatching {
             bleScanner.startScan(listOf(filter), settings, callback)
         }
+    }
+
+    private fun resolveHostLabel(result: ScanResult, device: BluetoothDevice): String {
+        val fromCompactUuid = result.scanRecord
+            ?.getServiceData(ParcelUuid(NAME_SERVICE_UUID))
+            ?.toString(Charsets.UTF_8)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+        if (fromCompactUuid != null) return fromCompactUuid
+
+        val fromFullUuid = result.scanRecord
+            ?.getServiceData(ParcelUuid(SERVICE_UUID))
+            ?.toString(Charsets.UTF_8)
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+        if (fromFullUuid != null) return fromFullUuid
+
+        val fromScanRecordName = result.scanRecord?.deviceName?.trim()?.takeIf { it.isNotBlank() }
+        if (fromScanRecordName != null) return fromScanRecordName
+
+        val fromDeviceName = runCatching { device.name }.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+        if (fromDeviceName != null) return fromDeviceName
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val fromAlias = runCatching { device.alias }.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+            if (fromAlias != null) return fromAlias
+        }
+
+        return "Wanderlust29 Table (${device.address.takeLast(5)})"
     }
 
     fun stopScanning() {

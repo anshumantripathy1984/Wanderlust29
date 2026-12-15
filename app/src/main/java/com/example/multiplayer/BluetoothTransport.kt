@@ -3,6 +3,7 @@ package com.example.multiplayer
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothServerSocket
@@ -25,6 +26,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.InputStreamReader
@@ -210,7 +212,7 @@ class BluetoothTransport(private val context: Context) : LocalTransport {
         runCatching {
             btAdapter.bondedDevices?.forEach { device ->
                 bondedAddresses.add(device.address)
-                val devName = device.name?.takeIf { it.isNotBlank() } ?: "Paired Device"
+                val devName = resolveClassicDeviceName(device, isBonded = true)
                 onEndpointFound(
                     DiscoveredEndpoint(
                         id = device.address,
@@ -226,85 +228,131 @@ class BluetoothTransport(private val context: Context) : LocalTransport {
         }
 
         // 2) Start fast BLE scan for nearby Wanderlust29 hosts (requires zero OS visibility popup)
-        bleBridge.startScanning(onEndpointFound)
-
-        // 3) Start Classic Bluetooth inquiry (with safe delay after cancelling prior discovery)
-        discoveryJob = scope.launch {
-            val wasDiscovering = runCatching { btAdapter.isDiscovering }.getOrDefault(false)
-            if (wasDiscovering) {
-                runCatching { btAdapter.cancelDiscovery() }
-                delay(200L)
-            }
-            if (!isActive) return@launch
-
-            val receiver = object : BroadcastReceiver() {
-                override fun onReceive(ctx: Context?, intent: Intent?) {
-                    when (intent?.action) {
-                        BluetoothDevice.ACTION_FOUND,
-                        BluetoothDevice.ACTION_NAME_CHANGED -> {
-                            val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                            } else {
-                                @Suppress("DEPRECATION")
-                                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
-                            }
-                            if (device != null && hasRequiredPermissions()) {
-                                activeScannedAddresses.add(device.address)
-                                val extraName = intent.getStringExtra(BluetoothDevice.EXTRA_NAME)?.takeIf { it.isNotBlank() }
-                                val devName = extraName
-                                    ?: runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
-                                    ?: "Nearby Bluetooth Device"
-                                val isPaired = device.address in bondedAddresses ||
-                                    runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
-                                val detailText = if (isPaired) {
-                                    "Active Nearby (Paired) · ${device.address}"
-                                } else {
-                                    "Active Nearby · ${device.address}"
-                                }
-                                onEndpointFound(
-                                    DiscoveredEndpoint(
-                                        id = device.address,
-                                        name = devName,
-                                        detail = detailText,
-                                        transportType = TransportType.BLUETOOTH,
-                                        bluetoothAddress = device.address,
-                                        isActiveNearby = true,
-                                        isBleGatt = false
-                                    )
-                                )
-                            }
-                        }
-                        BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
-                            val totalActive = activeScannedAddresses.size + bleBridge.discoveredCount
-                            onStatusChanged(TransportStatus.DiscoveryComplete(totalActive))
-                        }
-                    }
-                }
-            }
-            discoveryReceiver = receiver
-            val filter = IntentFilter().apply {
-                addAction(BluetoothDevice.ACTION_FOUND)
-                addAction(BluetoothDevice.ACTION_NAME_CHANGED)
-                addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
-            }
-            ContextCompat.registerReceiver(
-                context.applicationContext,
-                receiver,
-                filter,
-                ContextCompat.RECEIVER_EXPORTED
-            )
-
-            val started = runCatching { btAdapter.startDiscovery() }.getOrDefault(false)
-            if (!started) {
-                Log.w(TAG, "BluetoothAdapter.startDiscovery() returned false")
-                if (bleBridge.discoveredCount == 0 && !isSystemLocationEnabled()) {
+        bleBridge.startScanning(
+            onBleEndpointFound = onEndpointFound,
+            onBleScanFailed = { errorCode ->
+                if (!isSystemLocationEnabled()) {
                     onStatusChanged(
                         TransportStatus.Error(
-                            "Live Bluetooth scan needs Location turned ON in quick settings on this device. Turn Location ON and tap Scan."
+                            "Bluetooth scan blocked (code $errorCode). Turn Location ON in Quick Settings on this phone and tap Scan."
                         )
                     )
                 }
             }
+        )
+
+        // 3) Start Classic Bluetooth inquiry on Main thread (required by some Android 14/15 OEM stacks)
+        discoveryJob = scope.launch {
+            withContext(Dispatchers.Main) {
+                val wasDiscovering = runCatching { btAdapter.isDiscovering }.getOrDefault(false)
+                if (wasDiscovering) {
+                    runCatching { btAdapter.cancelDiscovery() }
+                    delay(200L)
+                }
+                if (!isActive) return@withContext
+
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(ctx: Context?, intent: Intent?) {
+                        when (intent?.action) {
+                            BluetoothDevice.ACTION_FOUND,
+                            BluetoothDevice.ACTION_NAME_CHANGED -> {
+                                val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                                }
+                                if (device != null && hasRequiredPermissions()) {
+                                    activeScannedAddresses.add(device.address)
+                                    val extraName = intent.getStringExtra(BluetoothDevice.EXTRA_NAME)
+                                    val isPaired = device.address in bondedAddresses ||
+                                        runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
+                                    val devName = resolveClassicDeviceName(device, extraName = extraName, isBonded = isPaired)
+                                    val detailText = if (isPaired) {
+                                        "Active Nearby (Paired) · ${device.address}"
+                                    } else {
+                                        "Active Nearby · ${device.address}"
+                                    }
+                                    onEndpointFound(
+                                        DiscoveredEndpoint(
+                                            id = device.address,
+                                            name = devName,
+                                            detail = detailText,
+                                            transportType = TransportType.BLUETOOTH,
+                                            bluetoothAddress = device.address,
+                                            isActiveNearby = true,
+                                            isBleGatt = false
+                                        )
+                                    )
+                                }
+                            }
+                            BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+                                val totalActive = activeScannedAddresses.size + bleBridge.discoveredCount
+                                if (totalActive == 0 && !isSystemLocationEnabled()) {
+                                    onStatusChanged(
+                                        TransportStatus.Error(
+                                            "No active devices found while system Location is OFF. Turn ON Location in Quick Settings and tap Scan."
+                                        )
+                                    )
+                                } else {
+                                    onStatusChanged(TransportStatus.DiscoveryComplete(totalActive))
+                                }
+                            }
+                        }
+                    }
+                }
+                discoveryReceiver = receiver
+                val filter = IntentFilter().apply {
+                    addAction(BluetoothDevice.ACTION_FOUND)
+                    addAction(BluetoothDevice.ACTION_NAME_CHANGED)
+                    addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+                }
+                ContextCompat.registerReceiver(
+                    context.applicationContext,
+                    receiver,
+                    filter,
+                    ContextCompat.RECEIVER_EXPORTED
+                )
+
+                val started = runCatching { btAdapter.startDiscovery() }.getOrDefault(false)
+                if (!started) {
+                    Log.w(TAG, "BluetoothAdapter.startDiscovery() returned false")
+                    if (bleBridge.discoveredCount == 0 && !isSystemLocationEnabled()) {
+                        onStatusChanged(
+                            TransportStatus.Error(
+                                "Live Bluetooth scan needs Location turned ON in quick settings on this device. Turn Location ON and tap Scan."
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun resolveClassicDeviceName(
+        device: BluetoothDevice,
+        extraName: String? = null,
+        isBonded: Boolean = false
+    ): String {
+        val cleanExtra = extraName?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanExtra != null) return cleanExtra
+
+        val cleanName = runCatching { device.name }.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanName != null) return cleanName
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val cleanAlias = runCatching { device.alias }.getOrNull()?.trim()?.takeIf { it.isNotBlank() }
+            if (cleanAlias != null) return cleanAlias
+        }
+
+        val suffix = device.address.takeLast(5)
+        if (isBonded) return "Paired Device ($suffix)"
+        val majorClass = runCatching { device.bluetoothClass?.majorDeviceClass }.getOrNull()
+        return if (majorClass == BluetoothClass.Device.Major.PHONE) {
+            "Nearby Phone ($suffix)"
+        } else {
+            "Bluetooth Device ($suffix)"
         }
     }
 

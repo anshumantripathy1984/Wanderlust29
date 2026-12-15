@@ -20,6 +20,7 @@ import com.example.game.Suit
 import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -101,12 +103,35 @@ class OnlineViewModel(
     val shouldNavigateToTable: StateFlow<Boolean> = _shouldNavigateToTable.asStateFlow()
 
     private var automationJob: Job? = null
+    private val hostPublishChannel = Channel<Unit>(Channel.CONFLATED)
     private val processedActionIds = mutableSetOf<String>()
     private val recordedRoomCodes = mutableSetOf<String>()
 
     init {
         viewModelScope.launch {
             repo.ensureLeaderboardProfile(user, currentDisplayName, currentAvatarId)
+        }
+
+        // Serialized single-writer publisher loop so Firestore batches never commit out-of-order
+        viewModelScope.launch {
+            for (trigger in hostPublishChannel) {
+                val room = _activeRoom.value ?: continue
+                val state = _hostAuthoritativeState.value ?: continue
+                if (room.hostId != user.uid) continue
+
+                var result = repo.publishHostGameState(room, state)
+                if (result.isFailure) {
+                    delay(450L)
+                    val retryRoom = _activeRoom.value
+                    val retryState = _hostAuthoritativeState.value
+                    if (retryRoom != null && retryState != null && retryRoom.roomCode == room.roomCode) {
+                        result = repo.publishHostGameState(retryRoom, retryState)
+                    }
+                }
+                result.onFailure { err ->
+                    _statusBanner.value = err.message ?: "Syncing table state failed. Check connection."
+                }
+            }
         }
 
         // Observe active room & seat hand for guests (and room status for host)
@@ -150,35 +175,38 @@ class OnlineViewModel(
             }
         }
 
-        // Host listens for guest actions on the active room
+        // Host-only listener for guest actions on the active room
         viewModelScope.launch {
             @Suppress("OPT_IN_USAGE")
-            _activeRoomCode.flatMapLatest { code ->
-                if (code == null) {
-                    flowOf(emptyList())
-                } else {
-                    repo.observeRoomActions(code, user.uid)
-                }
-            }.catch { e ->
-                if (e is CancellationException) throw e
-                // Guests get PERMISSION_DENIED if listing actions; ignore if not host
-                if (_activeRoom.value?.hostId == user.uid) {
-                    _statusBanner.value = e.message
-                }
-            }.collect { actions ->
-                val room = _activeRoom.value ?: return@collect
-                if (room.hostId != user.uid) return@collect
-                for (action in actions) {
-                    if (action.id.isBlank() || !processedActionIds.add(action.id)) continue
-                    val expectedUid = room.seatUids.getOrNull(action.seatIndex.toInt())
-                    if (expectedUid == action.senderUid) {
-                        applyGuestActionAsHost(action.seatIndex.toInt(), action)
+            _activeRoom
+                .map { room -> if (room != null && room.hostId == user.uid) room.roomCode else null }
+                .distinctUntilChanged()
+                .flatMapLatest { code ->
+                    if (code == null) {
+                        flowOf(emptyList())
+                    } else {
+                        repo.observeRoomActions(code, user.uid)
                     }
-                    viewModelScope.launch {
-                        repo.deleteProcessedAction(room.roomCode, action.id)
+                }.catch { e ->
+                    if (e is CancellationException) throw e
+                    if (_activeRoom.value?.hostId == user.uid) {
+                        _statusBanner.value = e.message
+                    }
+                }.collect { actions ->
+                    val room = _activeRoom.value ?: return@collect
+                    if (room.hostId != user.uid) return@collect
+                    if (_hostAuthoritativeState.value == null) return@collect
+                    for (action in actions) {
+                        if (action.id.isBlank() || !processedActionIds.add(action.id)) continue
+                        val expectedUid = room.seatUids.getOrNull(action.seatIndex.toInt())
+                        if (expectedUid == action.senderUid) {
+                            applyGuestActionAsHost(action.seatIndex.toInt(), action)
+                        }
+                        viewModelScope.launch {
+                            repo.deleteProcessedAction(room.roomCode, action.id)
+                        }
                     }
                 }
-            }
         }
     }
 
@@ -330,6 +358,8 @@ class OnlineViewModel(
             humanPeerAvatars = guestAvatars
         )
         val initial = GameEngine.startNewMatch(config, seats)
+        processedActionIds.clear()
+        recordedRoomCodes.remove(room.roomCode)
         _isRemoteGuest.value = false
         _localSeatIndex.value = 0
         commitHostState(initial)
@@ -382,7 +412,10 @@ class OnlineViewModel(
         val mySeat = _localSeatIndex.value
         if (room.hostId != user.uid) {
             viewModelScope.launch {
-                repo.submitGuestAction(user, room, mySeat, actionType, intValue, stringValue)
+                val res = repo.submitGuestAction(user, room, mySeat, actionType, intValue, stringValue)
+                res.onFailure { err ->
+                    _statusBanner.value = err.message ?: "Action failed to send. Tap again."
+                }
             }
             return
         }
@@ -423,9 +456,7 @@ class OnlineViewModel(
         _onlineGameState.value = newState
         val room = _activeRoom.value
         if (room != null) {
-            viewModelScope.launch {
-                repo.publishHostGameState(room, newState)
-            }
+            hostPublishChannel.trySend(Unit)
             maybeRecordFinishedMatch(room.roomCode, newState, 0)
         }
         scheduleAutomationIfNeeded(newState)
@@ -441,7 +472,10 @@ class OnlineViewModel(
                 delay(1100L)
                 val latest = _hostAuthoritativeState.value ?: return@launch
                 if (latest.trickPendingResolution) {
-                    commitHostState(GameEngine.resolveCompletedTrick(latest))
+                    val resolved = GameEngine.resolveCompletedTrick(latest)
+                    if (resolved != latest) {
+                        commitHostState(resolved)
+                    }
                 }
             }
             return
@@ -491,7 +525,9 @@ class OnlineViewModel(
                 }
                 else -> latest
             }
-            commitHostState(next)
+            if (next != latest) {
+                commitHostState(next)
+            }
         }
     }
 
@@ -525,6 +561,7 @@ class OnlineViewModel(
     override fun onCleared() {
         super.onCleared()
         automationJob?.cancel()
+        hostPublishChannel.close()
     }
 
     class Factory(

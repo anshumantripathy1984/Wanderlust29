@@ -295,6 +295,13 @@ class MultiplayerSessionManager(context: Context) {
     companion object {
         private const val FALLBACK_BT_NAME = "Nearby Bluetooth Device"
 
+        internal fun isPlaceholderBtName(name: String): Boolean {
+            return name == FALLBACK_BT_NAME ||
+                name.startsWith("Nearby Phone (") ||
+                name.startsWith("Bluetooth Device (") ||
+                name.startsWith("Paired Device")
+        }
+
         internal fun mergeDiscoveredEndpoints(
             current: List<DiscoveredEndpoint>,
             incoming: DiscoveredEndpoint
@@ -304,12 +311,15 @@ class MultiplayerSessionManager(context: Context) {
                 existing?.isActiveNearby == true && !incoming.isActiveNearby -> existing
                 existing != null &&
                     existing.isActiveNearby == incoming.isActiveNearby &&
-                    incoming.name == FALLBACK_BT_NAME &&
-                    existing.name != FALLBACK_BT_NAME -> incoming.copy(name = existing.name)
+                    isPlaceholderBtName(incoming.name) &&
+                    !isPlaceholderBtName(existing.name) -> incoming.copy(name = existing.name)
                 else -> incoming
             }
             return (current.filterNot { it.id == incoming.id } + merged)
-                .sortedByDescending { it.isActiveNearby }
+                .sortedWith(
+                    compareByDescending<DiscoveredEndpoint> { it.isBleGatt }
+                        .thenByDescending { it.isActiveNearby }
+                )
         }
     }
 }
