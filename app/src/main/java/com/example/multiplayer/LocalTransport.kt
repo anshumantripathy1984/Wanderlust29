@@ -12,7 +12,8 @@ data class DiscoveredEndpoint(
     val transportType: TransportType,
     val hostAddress: String = "",
     val port: Int = 0,
-    val bluetoothAddress: String = ""
+    val bluetoothAddress: String = "",
+    val isActiveNearby: Boolean = false
 )
 
 data class ConnectedPeer(
@@ -25,6 +26,7 @@ sealed interface TransportStatus {
     data object Idle : TransportStatus
     data class Hosting(val addressLabel: String) : TransportStatus
     data object Discovering : TransportStatus
+    data class DiscoveryComplete(val activeFoundCount: Int) : TransportStatus
     data class Connecting(val targetLabel: String) : TransportStatus
     data class Connected(val hostLabel: String) : TransportStatus
     data class Error(val message: String) : TransportStatus

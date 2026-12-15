@@ -130,7 +130,8 @@ class WifiLanTransport(private val context: Context) : LocalTransport {
                                     detail = "$host:$port",
                                     transportType = TransportType.WIFI_LAN,
                                     hostAddress = host,
-                                    port = port
+                                    port = port,
+                                    isActiveNearby = true
                                 )
                             )
                         }

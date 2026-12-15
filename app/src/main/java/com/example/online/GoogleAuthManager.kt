@@ -1,6 +1,8 @@
 package com.example.online
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -49,30 +51,40 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
+private tailrec fun Context?.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 object GoogleAuthManager {
 
     private const val TAG = "GoogleAuthManager"
 
     suspend fun attemptAutoSignIn(context: Context): FirebaseUser? {
         Firebase.auth.currentUser?.let { return it }
+        val activity = context.findActivity() ?: return null
         return try {
-            val credentialManager = CredentialManager.create(context)
+            val credentialManager = CredentialManager.create(activity)
             val googleIdOption = GetGoogleIdOption.Builder()
                 .setFilterByAuthorizedAccounts(true)
-                .setServerClientId(context.getString(R.string.default_web_client_id))
+                .setServerClientId(activity.getString(R.string.default_web_client_id))
                 .setAutoSelectEnabled(true)
                 .build()
             val request = GetCredentialRequest.Builder()
                 .addCredentialOption(googleIdOption)
                 .build()
-            val result = credentialManager.getCredential(context, request)
+            val result = credentialManager.getCredential(activity, request)
             signInWithGoogleCredential(result.credential)
         } catch (e: CancellationException) {
             throw e
         } catch (_: NoCredentialException) {
             null
+        } catch (e: GetCredentialCancellationException) {
+            Log.w(TAG, "Silent auto sign-in cancelled (${e.type}): ${e.errorMessage}", e)
+            null
         } catch (e: GetCredentialException) {
-            Log.d(TAG, "Silent auto sign-in skipped: ${e.message}")
+            Log.d(TAG, "Silent auto sign-in skipped (${e.type}): ${e.errorMessage}")
             null
         } catch (e: Exception) {
             Log.w(TAG, "Silent auto sign-in error", e)
@@ -81,25 +93,55 @@ object GoogleAuthManager {
     }
 
     suspend fun signInWithGoogleButton(context: Context): Result<FirebaseUser> {
+        val activity = context.findActivity()
+            ?: return Result.failure(IllegalStateException("Unable to open Google Sign-In without an active screen."))
         return try {
-            val credentialManager = CredentialManager.create(context)
+            val credentialManager = CredentialManager.create(activity)
             val signInOption = GetSignInWithGoogleOption.Builder(
-                context.getString(R.string.default_web_client_id)
+                activity.getString(R.string.default_web_client_id)
             ).build()
             val request = GetCredentialRequest.Builder()
                 .addCredentialOption(signInOption)
                 .build()
-            val result = credentialManager.getCredential(context, request)
+            val result = credentialManager.getCredential(activity, request)
             val user = signInWithGoogleCredential(result.credential)
                 ?: return Result.failure(IllegalStateException("Google Sign-In did not return a user."))
             Result.success(user)
         } catch (e: CancellationException) {
             throw e
         } catch (e: GetCredentialCancellationException) {
+            Log.w(TAG, "Google Sign-In cancelled/closed (${e.type}): ${e.errorMessage}", e)
             Result.failure(e)
+        } catch (e: NoCredentialException) {
+            Log.w(TAG, "No Google credentials returned (${e.type}): ${e.errorMessage}", e)
+            Result.failure(
+                IllegalStateException(
+                    "No eligible Google account available for sign-in (${e.errorMessage ?: "verify a Google account is signed in on this phone and allowed in OAuth consent settings"})."
+                )
+            )
+        } catch (e: GetCredentialException) {
+            Log.e(TAG, "Interactive Google Sign-In failed (${e.type}): ${e.errorMessage}", e)
+            val detail = e.errorMessage?.toString()?.takeIf { it.isNotBlank() }
+                ?: e.message
+                ?: "Google Sign-In failed"
+            Result.failure(IllegalStateException("$detail [${e.type}]", e))
         } catch (e: Exception) {
             Log.e(TAG, "Interactive Google Sign-In failed", e)
             Result.failure(e)
+        }
+    }
+
+    fun formatSignInFailure(error: Throwable): String {
+        return when (error) {
+            is GetCredentialCancellationException -> {
+                val detail = error.errorMessage?.toString()?.takeIf { it.isNotBlank() }
+                if (detail != null && !detail.contains("cancelled by the user", ignoreCase = true)) {
+                    "Google Sign-In could not complete: $detail"
+                } else {
+                    "Google Sign-In was cancelled or blocked. Note: for other Gmail accounts to sign in, the project's Google Cloud OAuth Consent Screen must be published to Production (or each Gmail added as a Test User) with this APK's SHA-1 registered in Firebase."
+                }
+            }
+            else -> error.message?.takeIf { it.isNotBlank() } ?: "Google Sign-In failed."
         }
     }
 

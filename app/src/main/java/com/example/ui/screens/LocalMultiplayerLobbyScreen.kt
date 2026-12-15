@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -84,6 +86,8 @@ fun LocalMultiplayerLobbyScreen(
     playerName: String,
     hasBluetoothPermissions: Boolean,
     requiredBluetoothPermissions: Array<String>,
+    isBluetoothDiscoverable: Boolean,
+    onCreateDiscoverableIntent: () -> Intent,
     onSelectTransport: (TransportType) -> Unit,
     onHostConfigChanged: (RuleSet, Int) -> Unit,
     onStartHosting: (TransportType) -> Unit,
@@ -98,6 +102,15 @@ fun LocalMultiplayerLobbyScreen(
     var manualIp by remember { mutableStateOf("") }
     var manualPort by remember { mutableStateOf("") }
     var permissionDeniedNote by remember { mutableStateOf(false) }
+    var discoverableGranted by remember(lobbyState.isHost, lobbyState.transportType, isBluetoothDiscoverable) {
+        mutableStateOf(isBluetoothDiscoverable)
+    }
+
+    val btDiscoverableLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        discoverableGranted = result.resultCode > 0 || isBluetoothDiscoverable
+    }
 
     var pendingBtAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val btPermissionLauncher = rememberLauncherForActivityResult(
@@ -260,6 +273,11 @@ fun LocalMultiplayerLobbyScreen(
                         TransportStatus.Idle -> "Ready — no internet connection required."
                         is TransportStatus.Hosting -> "Hosting table at ${st.addressLabel}"
                         TransportStatus.Discovering -> "Scanning nearby ${lobbyState.transportType.label} tables..."
+                        is TransportStatus.DiscoveryComplete -> if (st.activeFoundCount == 0) {
+                            "Scan finished · No active nearby Bluetooth hosts detected. Ask the host to tap 'Make Phone Discoverable' and tap Scan again."
+                        } else {
+                            "Scan complete · Found ${st.activeFoundCount} active nearby Bluetooth device(s)."
+                        }
                         is TransportStatus.Connecting -> "Connecting to ${st.targetLabel}..."
                         is TransportStatus.Connected -> "Connected to ${st.hostLabel}! Waiting for host to deal..."
                         is TransportStatus.Error -> st.message
@@ -328,6 +346,9 @@ fun LocalMultiplayerLobbyScreen(
                                         onClick = {
                                             runWithTransportPermissions(lobbyState.transportType) {
                                                 onStartHosting(lobbyState.transportType)
+                                                if (lobbyState.transportType == TransportType.BLUETOOTH && !isBluetoothDiscoverable) {
+                                                    btDiscoverableLauncher.launch(onCreateDiscoverableIntent())
+                                                }
                                             }
                                         },
                                         colors = ButtonDefaults.buttonColors(
@@ -336,15 +357,56 @@ fun LocalMultiplayerLobbyScreen(
                                         ),
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
                                             .testTag("start_hosting_button")
                                     ) {
                                         Text("Open ${lobbyState.transportType.label} Table")
                                     }
                                 } else {
+                                    if (lobbyState.transportType == TransportType.BLUETOOTH) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                runWithTransportPermissions(TransportType.BLUETOOTH) {
+                                                    btDiscoverableLauncher.launch(onCreateDiscoverableIntent())
+                                                }
+                                            },
+                                            border = BorderStroke(1.dp, AntiqueGold),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("bt_discoverable_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Bluetooth,
+                                                contentDescription = null,
+                                                tint = BrightGold,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = if (discoverableGranted) {
+                                                    "  Phone Discoverable (Refresh 5 min)"
+                                                } else {
+                                                    "  Make Phone Discoverable (5 min)"
+                                                },
+                                                color = BrightGold
+                                            )
+                                        }
+                                        Text(
+                                            text = if (discoverableGranted) {
+                                                "Visible to nearby Bluetooth scans. Keep this screen open while friends join."
+                                            } else {
+                                                "Allow the Android Bluetooth visibility prompt so unpaired nearby friends can find your table."
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = TextMutedOnDark
+                                        )
+                                    }
                                     OutlinedButton(
                                         onClick = onStopSession,
                                         border = BorderStroke(1.dp, CrimsonAccent),
-                                        modifier = Modifier.fillMaxWidth()
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
                                     ) {
                                         Text("Close Table", color = TeamBRuby)
                                     }
@@ -437,7 +499,9 @@ fun LocalMultiplayerLobbyScreen(
                                     }
                                 },
                                 border = BorderStroke(1.dp, AntiqueGold),
-                                modifier = Modifier.testTag("scan_tables_button")
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("scan_tables_button")
                             ) {
                                 Icon(Icons.Filled.Refresh, contentDescription = null, tint = BrightGold, modifier = Modifier.size(16.dp))
                                 Text(" Scan", color = BrightGold)
@@ -456,7 +520,7 @@ fun LocalMultiplayerLobbyScreen(
                                     text = if (lobbyState.transportType == TransportType.WIFI_LAN) {
                                         "Tap Scan to discover tables on your Wi-Fi or Hotspot, or enter the Host IP & Port below."
                                     } else {
-                                        "Tap Scan to list paired & nearby Bluetooth hosts. Ensure Bluetooth is enabled on both devices."
+                                        "Tap Scan to search for nearby active Bluetooth hosts and paired devices. Make sure Bluetooth is ON and the host phone tapped 'Make Phone Discoverable'."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextMutedOnDark,
@@ -473,22 +537,48 @@ fun LocalMultiplayerLobbyScreen(
                                     }
                                 },
                                 shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = EmeraldCardSurface),
-                                border = BorderStroke(1.dp, AntiqueGold.copy(alpha = 0.6f))
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (endpoint.isActiveNearby) EmeraldSurface else EmeraldCardSurface
+                                ),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (endpoint.isActiveNearby) BrightGold else EmeraldHighlight
+                                )
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .heightIn(min = 56.dp)
                                         .padding(14.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column {
-                                        Text(
-                                            text = endpoint.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = TextOnDark
-                                        )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = endpoint.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = TextOnDark
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = if (endpoint.isActiveNearby) {
+                                                    AntiqueGold.copy(alpha = 0.25f)
+                                                } else {
+                                                    EmeraldHighlight.copy(alpha = 0.5f)
+                                                }
+                                            ) {
+                                                Text(
+                                                    text = if (endpoint.isActiveNearby) "ACTIVE" else "PAIRED",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (endpoint.isActiveNearby) BrightGold else TextMutedOnDark,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                         Text(
                                             text = endpoint.detail,
                                             style = MaterialTheme.typography.bodySmall,

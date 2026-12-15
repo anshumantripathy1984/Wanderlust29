@@ -109,8 +109,15 @@ class MultiplayerSessionManager(context: Context) {
         transport.startDiscovery(
             onEndpointFound = { endpoint ->
                 _lobbyState.update { state ->
-                    val filtered = state.discoveredEndpoints.filterNot { it.id == endpoint.id }
-                    state.copy(discoveredEndpoints = filtered + endpoint)
+                    val existing = state.discoveredEndpoints.firstOrNull { it.id == endpoint.id }
+                    val merged = if (existing?.isActiveNearby == true && !endpoint.isActiveNearby) {
+                        existing
+                    } else {
+                        endpoint
+                    }
+                    val updated = (state.discoveredEndpoints.filterNot { it.id == endpoint.id } + merged)
+                        .sortedByDescending { it.isActiveNearby }
+                    state.copy(discoveredEndpoints = updated)
                 }
             },
             onEndpointLost = { id ->

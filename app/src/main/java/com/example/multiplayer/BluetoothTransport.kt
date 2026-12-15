@@ -66,8 +66,23 @@ class BluetoothTransport(private val context: Context) : LocalTransport {
         } else {
             arrayOf(
                 Manifest.permission.BLUETOOTH,
-                Manifest.permission.BLUETOOTH_ADMIN
+                Manifest.permission.BLUETOOTH_ADMIN,
+                Manifest.permission.ACCESS_FINE_LOCATION
             )
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun isDiscoverable(): Boolean {
+        if (!hasRequiredPermissions()) return false
+        return runCatching {
+            adapter?.scanMode == BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE
+        }.getOrDefault(false)
+    }
+
+    fun createDiscoverableIntent(durationSeconds: Int = 300): Intent {
+        return Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+            putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, durationSeconds)
         }
     }
 
@@ -155,17 +170,22 @@ class BluetoothTransport(private val context: Context) : LocalTransport {
         stopDiscovery()
         onStatusChanged(TransportStatus.Discovering)
 
-        // Emit already-paired devices immediately
+        val bondedAddresses = ConcurrentHashMap.newKeySet<String>()
+        val activeScannedAddresses = ConcurrentHashMap.newKeySet<String>()
+
+        // Emit already-paired devices below live scanned results
         runCatching {
             btAdapter.bondedDevices?.forEach { device ->
-                val devName = device.name ?: "Paired Device"
+                bondedAddresses.add(device.address)
+                val devName = device.name?.takeIf { it.isNotBlank() } ?: "Paired Device"
                 onEndpointFound(
                     DiscoveredEndpoint(
                         id = device.address,
                         name = devName,
-                        detail = "Paired · ${device.address}",
+                        detail = "Previously paired · ${device.address}",
                         transportType = TransportType.BLUETOOTH,
-                        bluetoothAddress = device.address
+                        bluetoothAddress = device.address,
+                        isActiveNearby = false
                     )
                 )
             }
@@ -173,35 +193,74 @@ class BluetoothTransport(private val context: Context) : LocalTransport {
 
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                if (intent?.action != BluetoothDevice.ACTION_FOUND) return
-                val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
-                }
-                if (device != null && hasRequiredPermissions()) {
-                    val devName = runCatching { device.name }.getOrNull() ?: "Bluetooth Device"
-                    onEndpointFound(
-                        DiscoveredEndpoint(
-                            id = device.address,
-                            name = devName,
-                            detail = device.address,
-                            transportType = TransportType.BLUETOOTH,
-                            bluetoothAddress = device.address
-                        )
-                    )
+                when (intent?.action) {
+                    BluetoothDevice.ACTION_FOUND,
+                    BluetoothDevice.ACTION_NAME_CHANGED -> {
+                        val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                        }
+                        if (device != null && hasRequiredPermissions()) {
+                            activeScannedAddresses.add(device.address)
+                            val extraName = intent.getStringExtra(BluetoothDevice.EXTRA_NAME)?.takeIf { it.isNotBlank() }
+                            val devName = extraName
+                                ?: runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
+                                ?: "Nearby Bluetooth Device"
+                            val isPaired = device.address in bondedAddresses ||
+                                runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
+                            val detailText = if (isPaired) {
+                                "Active Nearby (Paired) · ${device.address}"
+                            } else {
+                                "Active Nearby · ${device.address}"
+                            }
+                            onEndpointFound(
+                                DiscoveredEndpoint(
+                                    id = device.address,
+                                    name = devName,
+                                    detail = detailText,
+                                    transportType = TransportType.BLUETOOTH,
+                                    bluetoothAddress = device.address,
+                                    isActiveNearby = true
+                                )
+                            )
+                        }
+                    }
+                    BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+                        onStatusChanged(TransportStatus.DiscoveryComplete(activeScannedAddresses.size))
+                    }
                 }
             }
         }
         discoveryReceiver = receiver
-        val filter = IntentFilter(BluetoothDevice.ACTION_FOUND)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.applicationContext.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            context.applicationContext.registerReceiver(receiver, filter)
+        val filter = IntentFilter().apply {
+            addAction(BluetoothDevice.ACTION_FOUND)
+            addAction(BluetoothDevice.ACTION_NAME_CHANGED)
+            addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
         }
-        runCatching { btAdapter.startDiscovery() }
+        // System Bluetooth broadcasts originate from com.android.bluetooth, so RECEIVER_EXPORTED is required on Android 13+
+        ContextCompat.registerReceiver(
+            context.applicationContext,
+            receiver,
+            filter,
+            ContextCompat.RECEIVER_EXPORTED
+        )
+
+        runCatching {
+            if (btAdapter.isDiscovering) {
+                btAdapter.cancelDiscovery()
+            }
+        }
+        val started = runCatching { btAdapter.startDiscovery() }.getOrDefault(false)
+        if (!started) {
+            Log.w(TAG, "BluetoothAdapter.startDiscovery() returned false")
+            onStatusChanged(
+                TransportStatus.Error(
+                    "Could not start live Bluetooth scan. Ensure Bluetooth (and Location on Android 11 or older) is turned ON, then tap Scan again."
+                )
+            )
+        }
     }
 
     @SuppressLint("MissingPermission")

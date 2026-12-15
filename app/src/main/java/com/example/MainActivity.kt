@@ -188,9 +188,7 @@ fun Royal29App(viewModel: Royal29ViewModel = viewModel()) {
                         authErrorMessage = null
                         val result = GoogleAuthManager.signInWithGoogleButton(context)
                         result.onFailure { err ->
-                            if (err !is androidx.credentials.exceptions.GetCredentialCancellationException) {
-                                authErrorMessage = err.message ?: "Google Sign-In failed."
-                            }
+                            authErrorMessage = GoogleAuthManager.formatSignInFailure(err)
                         }
                         isSigningIn = false
                     }
@@ -225,6 +223,10 @@ fun Royal29App(viewModel: Royal29ViewModel = viewModel()) {
                 playerName = config.playerName,
                 hasBluetoothPermissions = viewModel.sessionManager.bluetoothTransport.hasRequiredPermissions(),
                 requiredBluetoothPermissions = viewModel.sessionManager.bluetoothTransport.requiredPermissions(),
+                isBluetoothDiscoverable = viewModel.sessionManager.bluetoothTransport.isDiscoverable(),
+                onCreateDiscoverableIntent = {
+                    viewModel.sessionManager.bluetoothTransport.createDiscoverableIntent()
+                },
                 onSelectTransport = { viewModel.sessionManager.selectTransport(it) },
                 onHostConfigChanged = { rule, pts -> viewModel.updateHostLobbyConfig(rule, pts) },
                 onStartHosting = { viewModel.startHostingLobby(it) },
@@ -318,9 +320,7 @@ fun Royal29App(viewModel: Royal29ViewModel = viewModel()) {
                         authErrorMessage = null
                         val result = GoogleAuthManager.signInWithGoogleButton(context)
                         result.onFailure { err ->
-                            if (err !is androidx.credentials.exceptions.GetCredentialCancellationException) {
-                                authErrorMessage = err.message ?: "Google Sign-In failed."
-                            }
+                            authErrorMessage = GoogleAuthManager.formatSignInFailure(err)
                         }
                         isSigningIn = false
                     }
